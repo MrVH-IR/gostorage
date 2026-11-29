@@ -81,7 +81,9 @@ func main() {
 			fmt.Println("no migrations applied")
 			return
 		}
-		raw, x := migrations.Files.ReadFile("000001_init.down.sql")
+		migrationVersion := version
+		name := "000001_init.down.sql"
+		raw, x := migrations.Files.ReadFile(name)
 		if x != nil {
 			log.Fatal(x)
 		}
@@ -90,7 +92,7 @@ func main() {
 			log.Fatal(x)
 		}
 		if _, x = tx.ExecContext(ctx, string(raw)); x == nil {
-			_, x = tx.ExecContext(ctx, `DELETE FROM schema_migrations WHERE version=1`)
+			_, x = tx.ExecContext(ctx, `DELETE FROM schema_migrations WHERE version=$1`, migrationVersion)
 		}
 		if x == nil {
 			x = tx.Commit()

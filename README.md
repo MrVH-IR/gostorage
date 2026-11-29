@@ -1,112 +1,82 @@
 # Go Distributed File Storage
 
-یک File Storage توزیع‌شده آموزشی با Go و PostgreSQL. Coordinator فایل را با حافظه محدود به Chunkهای پیوسته تقسیم می‌کند و هر Chunk را روی یک Storage Node مستقل می‌فرستد. PostgreSQL فقط Metadata را نگه می‌دارد و بایت‌ها روی Volume هر Node ذخیره می‌شوند.
+An educational distributed file storage system built with Go and PostgreSQL. The Coordinator splits each file into byte ranges and stores the encrypted chunks on independent Storage Nodes. PostgreSQL stores metadata and wrapped encryption keys only; file contents remain on node volumes.
 
-## محدودیت‌های نسخه 1.0
+## Version 2
 
-- برای Upload حداقل دو Storage Node سالم لازم است. تعداد Nodeها هنگام شروع Upload ثابت می‌شود و Placement تا پایان همان Upload تغییر نمی‌کند.
-- هر فایل به تعداد Nodeهای انتخاب‌شده Chunk دارد. Replication و تحمل خرابی دائمی Node وجود ندارد؛ خرابی یک Node یعنی فایل قابل بازیابی نیست.
-- اندازه فایل به‌صورت پیش‌فرض حداکثر 100 MiB و تعداد Nodeهای انتخابی حداکثر 32 است. هر Node باید ظرفیت کافی برای Chunk تخصیص‌یافته داشته باشد.
-- Upload چندکاربره و احراز هویت کاربر پیاده‌سازی نشده است؛ فایل‌ها به یک مالک داخلی ثابت تعلق می‌گیرند. ارتباط داخلی Nodeها با توکن محافظت می‌شود.
-- Download ابتدا کل فایل را در فایل موقت محلی بازسازی می‌کند و checksum هر Chunk و فایل کامل را کنترل می‌کند؛ Coordinator برای این کار به فضای موقت دیسک به‌اندازه فایل نیاز دارد.
+- Choose how many healthy Storage Nodes to use for each upload with the `nodes` multipart field. The default is 2, independent of how many nodes are online. The configured maximum is controlled by `MAX_NODES` (2–256).
+- Files are split evenly across the requested number of distinct nodes. Placement is fixed for each upload. There is no replication or recovery from permanent node loss.
+- Each file uses AES-256-GCM encryption before data leaves the Coordinator. In master-key mode, a random data key is generated per file and only its authenticated, encrypted envelope is stored in PostgreSQL. Storage Nodes receive ciphertext and do not have decryption keys.
+- Configure `ENCRYPTION_MASTER_KEY` on the Coordinator as 32 raw bytes or Base64 encoding of 32 bytes to enable generated per-file keys. Keep it backed up: losing it makes files encrypted in this mode unrecoverable.
+- The default maximum file size is 100 MiB, configurable with `MAX_FILE_BYTES`. The Coordinator uses temporary disk files for encrypted uploads and validated downloads; allow temporary storage space for the operation.
+- Version 2 starts from a clean development schema. Use a new development database before applying the baseline migration; existing data is intentionally not migrated.
 
-## اجرای سریع با Docker Compose
+## Run with Docker Compose
 
-Docker و Docker Compose را نصب کن، سپس در ریشه پروژه اجرا کن:
+Install Docker and Docker Compose, then run:
 
 ```sh
 docker compose up --build
 ```
 
-Compose یک PostgreSQL مستقل برای این Stack روی پورت `5433`، سه Storage Node روی پورت‌های `8081` تا `8083` و Coordinator روی `8080` بالا می‌آورد. Migration اولیه پیش از Coordinator اجرا می‌شود. برای توکن داخلی، مقدار `INTERNAL_TOKEN` را در فایل `.env` تنظیم کن؛ مقدار پیش‌فرض فقط برای اجرای محلی است.
+Compose starts PostgreSQL on host port `5433`, ten independent Storage Nodes, and the Coordinator on port `8080`. Migration runs before the Coordinator. Set `INTERNAL_TOKEN` and `ENCRYPTION_MASTER_KEY` in `.env` for non-local use. The master key must be exactly 32 bytes or Base64 encoding of 32 bytes; generate one with `openssl rand -base64 32`.
 
-برای بررسی سلامت Coordinator و Nodeها:
+Compose health checks for each node:
 
 ```sh
-curl http://localhost:8081/internal/v1/health
-curl http://localhost:8082/internal/v1/health
-curl http://localhost:8083/internal/v1/health
+docker compose ps
+docker compose exec node1 wget -qO- http://127.0.0.1:8081/internal/v1/health
+docker compose exec node10 wget -qO- http://127.0.0.1:8081/internal/v1/health
 ```
 
-Compose داده PostgreSQL و Nodeها را در Volumeهای مستقل نگه می‌دارد. `docker compose down` کانتینرها را متوقف می‌کند و Volumeها را نگه می‌دارد.
+## Upload, list, download, and delete
 
-## استفاده از PostgreSQL نصب‌شده روی سیستم
+Upload a file across two nodes (the default):
 
-اگر PostgreSQL خودت روی `localhost:5432` اجراست، نام DB=`gostorage_db`، کاربر=`gostorage` و رمز=`gostorage` را در DSN قرار بده. این دستور فقط Migration پروژه را روی همان DB اعمال می‌کند:
+```sh
+curl -f -F 'file=@./example.bin' http://localhost:8080/api/v1/files
+```
+
+Choose a different number of nodes explicitly:
+
+```sh
+curl -f -F 'file=@./example.bin' -F 'nodes=2' http://localhost:8080/api/v1/files
+```
+
+List files and fetch metadata:
+
+```sh
+curl -f 'http://localhost:8080/api/v1/files?limit=50'
+curl -f http://localhost:8080/api/v1/files/<file-id>
+```
+
+Download and compare the original bytes:
+
+```sh
+curl -f -o ./downloaded.bin http://localhost:8080/api/v1/files/<file-id>/content
+sha256sum ./example.bin ./downloaded.bin
+cmp ./example.bin ./downloaded.bin
+```
+
+Delete a file (repeating the request is safe):
+
+```sh
+curl -f -X DELETE http://localhost:8080/api/v1/files/<file-id>
+```
+
+
+## PostgreSQL and migrations
+
+Set `DATABASE_URL` to a PostgreSQL URL, then apply migrations:
 
 ```sh
 export DATABASE_URL='postgres://gostorage:gostorage@localhost:5432/gostorage_db?sslmode=disable'
 go run ./cmd/migrate up
 ```
 
-سپس Coordinator را اجرا کن:
+Rollback the most recent migration with `go run ./cmd/migrate down`. Back up the database and node volumes before any rollback on data-bearing environments.
 
-```sh
-export INTERNAL_TOKEN='replace-with-a-long-random-secret'
-export LISTEN_ADDR=':8080'
-go run ./cmd/coordinator
-```
-
-در سه Terminal دیگر، Nodeها را اجرا کن. هر Node باید ID پایدار و UUID، آدرس قابل دسترس از Coordinator، دایرکتوری مستقل و دقیقاً همان توکن داخلی داشته باشد؛ مقدار نمونه زیر را در هر چهار فرایند یکسان قرار بده:
-
-```sh
-LISTEN_ADDR=':8081' NODE_ID='10000000-0000-4000-8000-000000000001' NODE_NAME='node1' NODE_ADDR='http://127.0.0.1:8081' COORDINATOR_URL='http://127.0.0.1:8080' STORAGE_DIR='./data/node1' INTERNAL_TOKEN='replace-with-a-long-random-secret' go run ./cmd/storage-node
-```
-
-```sh
-LISTEN_ADDR=':8082' NODE_ID='20000000-0000-4000-8000-000000000002' NODE_NAME='node2' NODE_ADDR='http://127.0.0.1:8082' COORDINATOR_URL='http://127.0.0.1:8080' STORAGE_DIR='./data/node2' INTERNAL_TOKEN='replace-with-a-long-random-secret' go run ./cmd/storage-node
-```
-
-```sh
-LISTEN_ADDR=':8083' NODE_ID='30000000-0000-4000-8000-000000000003' NODE_NAME='node3' NODE_ADDR='http://127.0.0.1:8083' COORDINATOR_URL='http://127.0.0.1:8080' STORAGE_DIR='./data/node3' INTERNAL_TOKEN='replace-with-a-long-random-secret' go run ./cmd/storage-node
-```
-
-Nodeها هر 10 ثانیه heartbeat می‌فرستند. Coordinator فقط Nodeهای `active` با heartbeat تازه و ظرفیت کافی برای Placement انتخاب می‌کند. برای تولید، از توکن تصادفی قوی و شبکه داخلی محافظت‌شده استفاده کن.
-
-## API نمونه
-
-Upload با `multipart/form-data`:
-
-```sh
-curl -f -F 'file=@./example.bin' http://localhost:8080/api/v1/files
-```
-
-پاسخ شامل `id`, `size_bytes`, تعداد Chunkها، SHA-256 و status است. `id` را برای درخواست‌های بعدی نگه دار:
-
-```sh
-curl -f 'http://localhost:8080/api/v1/files?limit=50'
-```
-
-برای نمایش خلاصه فایل‌ها در صورت نصب `jq`:
-
-```sh
-curl -fsS 'http://localhost:8080/api/v1/files?limit=50' | jq -r '.files[] | [.id, .name, .size_bytes, .sha256] | @tsv'
-```
-
-دانلود و بررسی تطبیق فایل:
-
-```sh
-curl -f http://localhost:8080/api/v1/files/<file-id>
-curl -f -o ./downloaded.bin http://localhost:8080/api/v1/files/<file-id>/content
-sha256sum ./example.bin ./downloaded.bin
-cmp ./example.bin ./downloaded.bin
-curl -f -X DELETE http://localhost:8080/api/v1/files/<file-id>
-```
-
-Delete تکراری بی‌خطر است. فایل فقط پس از ذخیره و تأیید تمام Chunkها `active` می‌شود؛ Upload ناقص `failed` می‌ماند. فایل‌های نیمه‌تمام منقضی‌شده به‌صورت دوره‌ای پاک‌سازی می‌شوند.
-
-## Migration
-
-Migrationها در `db/migrations/` نگهداری می‌شوند و با نسخه در جدول `schema_migrations` ثبت می‌شوند. اجرا و Rollback:
-
-```sh
-go run ./cmd/migrate up
-go run ./cmd/migrate down
-```
-
-`down` جداول نسخه 1.0 را حذف می‌کند؛ پیش از استفاده روی محیط دارای داده، از DB پشتیبان بگیر.
-
-## تست و ابزار توسعه
+## Tests and development
 
 ```sh
 make fmt
@@ -116,14 +86,16 @@ make race
 make build
 ```
 
-تست‌های PostgreSQL و End-to-End فقط وقتی اجرا می‌شوند که `TEST_DATABASE_URL` تنظیم شده باشد. آن‌ها به DB مهاجرت‌شده وصل می‌شوند، دو Storage Node محلی موقت بالا می‌آورند و رکوردهای ساخته‌شده را پاک می‌کنند. برای این تست‌ها بهتر است DB اختصاصی تست استفاده شود:
+PostgreSQL integration and end-to-end tests run when `TEST_DATABASE_URL` points to a migrated, dedicated test database:
 
 ```sh
 TEST_DATABASE_URL='postgres://gostorage:gostorage@localhost:5432/gostorage_db?sslmode=disable' go test ./tests/integration
 ```
 
-تست‌ها Chunk Planner، انتخاب Node سالم، checksum، Storage Node، Upload/Download round-trip، حذف تکراری، خرابی Node و Chunk خراب را پوشش می‌دهند.
+The GitHub Actions workflow runs formatting checks, unit tests, PostgreSQL integration tests, race tests, vet, and builds on pushes and pull requests.
 
-## شناخته‌شده و خارج از Scope
+For a container-level end-to-end run with ten independent Storage Nodes and a 5 MiB random file, run `sh scripts/docker-e2e.sh`. This builds the Go binaries in the Alpine build stage and leaves the named test stack running for inspection. The script checks placement on ten distinct nodes, verifies the stored chunk headers are encrypted, downloads the file, and compares SHA-256 and bytes.
 
-این نسخه Replication، Erasure Coding، Resume، S3 API، رمزنگاری فایل، Rebalancing، نسخه‌بندی، سهمیه و احراز هویت چندکاربره ندارد. خطای دائمی یا از دست رفتن هر Node می‌تواند دسترسی به فایل‌های دارای Chunk روی آن Node را از بین ببرد.
+## Current limitations
+
+There is no replication, erasure coding, resume upload, S3 API, rebalancing, file versioning, quota, web UI, or multi-user authentication. A permanent loss of any node holding a file chunk can make the whole file unavailable. The Coordinator's master key is required to decrypt files and must be backed up securely.

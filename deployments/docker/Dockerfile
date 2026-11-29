@@ -4,6 +4,7 @@ RUN apk add --no-cache git
 COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
+RUN CGO_ENABLED=0 go test ./...
 RUN CGO_ENABLED=0 go build -buildvcs=false -trimpath -o /out/coordinator ./cmd/coordinator \
  && CGO_ENABLED=0 go build -buildvcs=false -trimpath -o /out/storage-node ./cmd/storage-node \
  && CGO_ENABLED=0 go build -buildvcs=false -trimpath -o /out/migrate ./cmd/migrate

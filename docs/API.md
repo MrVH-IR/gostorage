@@ -1,4 +1,4 @@
-# HTTP API — قرارداد پیشنهادی نسخه 1.0
+# HTTP API — Version 2
 
 همه مسیرهای عمومی زیر روی Coordinator هستند. مسیرهای `/internal` فقط برای ارتباط Coordinator با Storage Node استفاده می‌شوند و نباید از اینترنت عمومی در دسترس باشند.
 
@@ -18,10 +18,14 @@ curl -f 'http://localhost:8080/api/v1/files?limit=50'
 
 Upload یک فایل به صورت `multipart/form-data` با فیلد `file`.
 
+فیلدهای اختیاری:
+- `nodes`: تعداد Nodeهایی که کاربر برای همین فایل می‌خواهد؛ پیش‌فرض `2`، حداقل `2` و حداکثر `MAX_NODES`.
+
 رفتار:
 - اندازه فایل باید بزرگ‌تر از صفر و کمتر از سقف پیکربندی باشد.
 - حداقل دو Node واجدشرایط لازم است.
 - پاسخ فقط پس از ذخیره تمام Chunkها موفق اعلام می‌شود.
+- Chunkها پیش از ارسال با AES-256-GCM رمز می‌شوند؛ Storage Nodeها plaintext را دریافت نمی‌کنند.
 
 پاسخ موفق `201 Created`:
 
@@ -50,6 +54,7 @@ Upload یک فایل به صورت `multipart/form-data` با فیلد `file`.
 ### GET /api/v1/files/{fileID}/content
 
 Download محتوای اصلی با ترتیب Chunkها. فقط فایل active قابل دریافت است؛ پیش از ارسال، کل فایل در فایل موقت بازسازی و checksum آن کنترل می‌شود.
+
 
 ### DELETE /api/v1/files/{fileID}
 

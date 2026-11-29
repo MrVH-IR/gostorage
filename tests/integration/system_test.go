@@ -15,6 +15,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -84,7 +85,7 @@ func setup(t *testing.T, db *sql.DB, brokenSecond bool) (*httptest.Server, []tes
 			t.Fatal(e)
 		}
 	}
-	c := config.Config{InternalToken: token, MaxFileBytes: 4 << 20, MaxNodes: 32, HeartbeatTTL: time.Minute, RequestTimeout: time.Second * 5}
+	c := config.Config{InternalToken: token, EncryptionMasterKey: strings.Repeat("m", 32), MaxFileBytes: 16 << 20, MaxNodes: 32, HeartbeatTTL: time.Minute, RequestTimeout: time.Second * 30}
 	app := coordinatorhandler.New(db, c)
 	api := httptest.NewServer(app.Routes())
 	cleanup := func() {
@@ -102,6 +103,10 @@ func setup(t *testing.T, db *sql.DB, brokenSecond bool) (*httptest.Server, []tes
 	return api, nodes, cleanup
 }
 func upload(t *testing.T, url string, data []byte) (int, []byte) {
+	return uploadAcrossNodes(t, url, data, 2)
+}
+
+func uploadAcrossNodes(t *testing.T, url string, data []byte, nodeCount int) (int, []byte) {
 	t.Helper()
 	var body bytes.Buffer
 	mw := multipart.NewWriter(&body)
@@ -110,6 +115,9 @@ func upload(t *testing.T, url string, data []byte) (int, []byte) {
 		t.Fatal(e)
 	}
 	if _, e = part.Write(data); e != nil {
+		t.Fatal(e)
+	}
+	if e = mw.WriteField("nodes", strconv.Itoa(nodeCount)); e != nil {
 		t.Fatal(e)
 	}
 	if e = mw.Close(); e != nil {
@@ -133,7 +141,7 @@ func TestCoordinatorRoundTripWithTwoNodes(t *testing.T) {
 	defer db.Close()
 	api, nodes, cleanup := setup(t, db, false)
 	defer cleanup()
-	data := bytes.Repeat([]byte("distributed-storage-"), 32768)
+	data := bytes.Repeat([]byte("distributed-storage-"), 3*1024*1024/20)
 	status, response := upload(t, api.URL, data)
 	if status != http.StatusCreated {
 		t.Fatalf("upload status %d: %s", status, response)
@@ -155,6 +163,26 @@ func TestCoordinatorRoundTripWithTwoNodes(t *testing.T) {
 	}
 	if distinct != 2 || chunkCount != 2 {
 		t.Fatalf("placement used %d nodes for %d chunks", distinct, chunkCount)
+	}
+	var nodeID, storageKey string
+	if e := db.QueryRow(`SELECT c.storage_node_id,c.storage_key FROM chunks c JOIN uploads u ON u.id=c.upload_id WHERE u.file_id=$1 ORDER BY c.chunk_index LIMIT 1`, created.ID).Scan(&nodeID, &storageKey); e != nil {
+		t.Fatal(e)
+	}
+	var storedPath string
+	for _, node := range nodes {
+		if node.id == nodeID {
+			storedPath = filepath.Join(node.root, storageKey+".chunk")
+		}
+	}
+	storedBytes, e := os.ReadFile(storedPath)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if bytes.Contains(storedBytes, data[:32]) {
+		t.Fatal("storage node contains plaintext file bytes")
+	}
+	if len(storedBytes) <= len(data)/2 {
+		t.Fatal("stored payload is unexpectedly small")
 	}
 	listResp, e := http.Get(api.URL + "/api/v1/files?limit=10")
 	if e != nil {
@@ -217,7 +245,14 @@ func TestCoordinatorRoundTripWithTwoNodes(t *testing.T) {
 		t.Fatal(e)
 	}
 	if resp.StatusCode != 200 || !bytes.Equal(got, data) {
-		t.Fatalf("download mismatch: status=%d bytes=%d", resp.StatusCode, len(got))
+		t.Fatalf("download mismatch: status=%d bytes=%d body=%s", resp.StatusCode, len(got), got)
+	}
+	var wrapped string
+	if e := db.QueryRow(`SELECT encryption_key FROM files WHERE id=$1`, created.ID).Scan(&wrapped); e != nil {
+		t.Fatal(e)
+	}
+	if wrapped == "" || !strings.HasPrefix(wrapped, "master:") {
+		t.Fatal("expected wrapped generated key in database")
 	}
 	req, _ := http.NewRequest(http.MethodDelete, api.URL+"/api/v1/files/"+created.ID, nil)
 	resp, e = http.DefaultClient.Do(req)
@@ -238,6 +273,74 @@ func TestCoordinatorRoundTripWithTwoNodes(t *testing.T) {
 		t.Fatalf("repeated delete status %d", resp.StatusCode)
 	}
 	_ = nodes
+}
+
+func TestCoordinatorRoundTripAcrossTenNodes(t *testing.T) {
+	db := testDB(t)
+	defer db.Close()
+	api, _, cleanup := setup(t, db, false)
+	defer cleanup()
+	started := time.Now().Add(-time.Second)
+	var extraNodes []testNode
+	defer func() {
+		for _, node := range extraNodes {
+			node.server.Close()
+		}
+		_, _ = db.Exec(`DELETE FROM chunks WHERE upload_id IN (SELECT id FROM uploads WHERE created_at >= $1)`, started)
+		_, _ = db.Exec(`DELETE FROM uploads WHERE created_at >= $1`, started)
+		_, _ = db.Exec(`DELETE FROM files WHERE created_at >= $1`, started)
+		for _, node := range extraNodes {
+			_, _ = db.Exec(`DELETE FROM storage_nodes WHERE id=$1`, node.id)
+		}
+	}()
+	for i := 2; i < 10; i++ {
+		id := uid(t)
+		root := t.TempDir()
+		server := httptest.NewServer(storagehandler.Handler{Root: root, Token: token})
+		node := testNode{id: id, root: root, server: server}
+		extraNodes = append(extraNodes, node)
+		_, err := db.Exec(`INSERT INTO storage_nodes(id,name,base_url,status,capacity_bytes,used_bytes,last_heartbeat_at) VALUES($1,$2,$3,'active',10485760,0,NOW())`, id, fmt.Sprintf("it-extra-%s", strings.ReplaceAll(id, "-", "")), server.URL)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	data := make([]byte, 5<<20)
+	if _, err := rand.Read(data); err != nil {
+		t.Fatal(err)
+	}
+	status, response := uploadAcrossNodes(t, api.URL, data, 10)
+	if status != http.StatusCreated {
+		t.Fatalf("upload status %d: %s", status, response)
+	}
+	var created struct {
+		ID     string `json:"id"`
+		Chunks int    `json:"chunks"`
+	}
+	if err := json.Unmarshal(response, &created); err != nil {
+		t.Fatal(err)
+	}
+	if created.Chunks != 10 {
+		t.Fatalf("expected 10 chunks, got %d", created.Chunks)
+	}
+	var uniqueNodes, chunks int
+	if err := db.QueryRow(`SELECT COUNT(DISTINCT storage_node_id),COUNT(*) FROM chunks c JOIN uploads u ON u.id=c.upload_id WHERE u.file_id=$1`, created.ID).Scan(&uniqueNodes, &chunks); err != nil {
+		t.Fatal(err)
+	}
+	if uniqueNodes != 10 || chunks != 10 {
+		t.Fatalf("placement nodes/chunks=%d/%d", uniqueNodes, chunks)
+	}
+	resp, err := http.Get(api.URL + "/api/v1/files/" + created.ID + "/content")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.StatusCode != http.StatusOK || !bytes.Equal(got, data) {
+		t.Fatalf("10-node round trip status=%d size=%d", resp.StatusCode, len(got))
+	}
 }
 func TestCoordinatorNodeFailureLeavesUploadFailed(t *testing.T) {
 	db := testDB(t)
@@ -380,7 +483,7 @@ func TestDownloadClientCancellationStopsNodeRead(t *testing.T) {
 			t.Fatal(e)
 		}
 	}
-	c := config.Config{InternalToken: tokenValue, MaxFileBytes: 1 << 20, MaxNodes: 2, MaxConcurrentUploads: 2, HeartbeatTTL: time.Minute, RequestTimeout: 5 * time.Second}
+	c := config.Config{InternalToken: tokenValue, EncryptionMasterKey: strings.Repeat("m", 32), MaxFileBytes: 1 << 20, MaxNodes: 2, MaxConcurrentUploads: 2, HeartbeatTTL: time.Minute, RequestTimeout: 5 * time.Second}
 	api := httptest.NewServer(coordinatorhandler.New(db, c).Routes())
 	defer func() {
 		api.Close()
@@ -446,7 +549,7 @@ func TestExpiredUploadCleanupIsIdempotent(t *testing.T) {
 	if _, e := db.Exec(`INSERT INTO users(id,email) VALUES($1,$2) ON CONFLICT(id) DO NOTHING`, owner, "internal@gostorage.local"); e != nil {
 		t.Fatal(e)
 	}
-	if _, e := db.Exec(`INSERT INTO files(id,owner_id,original_name,content_type,size_bytes,sha256,status) VALUES($1,$2,'cleanup.bin','application/octet-stream',16,$3,'unavailable')`, fileID, owner, strings.Repeat("0", 64)); e != nil {
+	if _, e := db.Exec(`INSERT INTO files(id,owner_id,original_name,content_type,size_bytes,sha256,encryption_key,status) VALUES($1,$2,'cleanup.bin','application/octet-stream',16,$3,'master:cleanup','unavailable')`, fileID, owner, strings.Repeat("0", 64)); e != nil {
 		t.Fatal(e)
 	}
 	if _, e := db.Exec(`INSERT INTO uploads(id,file_id,status,expected_size,expected_chunks,expires_at) VALUES($1,$2,'failed',16,2,NOW()-INTERVAL '1 hour')`, uploadID, fileID); e != nil {
@@ -469,7 +572,7 @@ func TestExpiredUploadCleanupIsIdempotent(t *testing.T) {
 			t.Fatal(e)
 		}
 	}
-	app := coordinatorhandler.New(db, config.Config{InternalToken: token, HeartbeatTTL: time.Minute, RequestTimeout: 5 * time.Second})
+	app := coordinatorhandler.New(db, config.Config{InternalToken: token, EncryptionMasterKey: strings.Repeat("m", 32), HeartbeatTTL: time.Minute, RequestTimeout: 5 * time.Second})
 	if e := app.CleanupExpired(context.Background()); e != nil {
 		t.Fatal(e)
 	}
