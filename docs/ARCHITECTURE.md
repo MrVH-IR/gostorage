@@ -1,4 +1,4 @@
-# Architecture
+# Architecture — Version 2
 
 ## نمای کلی
 
@@ -45,13 +45,13 @@ Storage Node نباید درباره تعداد Chunkها یا Node مقصد ت�
 
 Metadata، وضعیت‌ها، Nodeها و Placement را نگه می‌دارد. تراکنش DB نباید در طول انتقال شبکه باز بماند.
 
-## پروتکل Upload
+## Upload placement and encryption
 
 1. Client درخواست Upload می‌فرستد و اندازه فایل را اعلام می‌کند.
 2. Coordinator اندازه و محدودیت‌ها را بررسی می‌کند.
-3. Coordinator Nodeهای سالم و دارای فضای کافی را انتخاب می‌کند.
+3. Coordinator تعداد Node درخواستی (پیش‌فرض 2) از Nodeهای سالم و دارای فضای کافی را انتخاب می‌کند.
 4. Coordinator یک Upload و N Chunk با offset/size مشخص در DB ثبت می‌کند و ظرفیت هر Chunk را در همان تراکنش کوتاه رزرو می‌کند تا Upload هم‌زمان ظرفیت تکراری نگیرد.
-5. فایل ورودی به صورت Stream خوانده می‌شود؛ هر بازه به Node متناظر ارسال می‌شود.
+5. هر بازه به صورت streaming و با AES-256-GCM در فایل موقت رمز می‌شود؛ ciphertext به Node متناظر ارسال می‌شود.
 6. Node فایل موقت را می‌نویسد و checksum را کنترل می‌کند.
 7. Node پس از موفقیت، فایل را اتمیک به storage_key نهایی Rename می‌کند.
 8. Coordinator وضعیت Chunk را `stored` می‌کند.
@@ -92,4 +92,5 @@ Coordinator ابتدا کل فایل را به صورت Stream در فایل م�
 - مسیر فایل از ورودی Client ساخته نشود؛ storage_key از UUID داخلی ساخته شود.
 - محدودیت اندازه و Timeout اجباری باشد.
 - نام اصلی فایل فقط Metadata است و در مسیر فیزیکی استفاده نمی‌شود.
+- هر فایل کلید داده تصادفی مستقل دارد. DB فقط envelope رمز‌شده آن را با master key نگه می‌دارد؛ کلید از Client دریافت نمی‌شود.
 - خطاهای داخلی و مسیرهای سرور به Client نشت نکنند.

@@ -22,15 +22,13 @@ services:
     command: ["/app/storage-node"]
     environment:
       LISTEN_ADDR: ":8081"
-      NODE_ID: "10000000-0000-4000-8000-000000000001"
+      NODE_ID: "00000001-0000-4000-8000-000000000001"
       NODE_NAME: node1
       NODE_ADDR: http://node1:8081
       NODE_CAPACITY_BYTES: "10737418240"
       COORDINATOR_URL: http://coordinator:8080
       INTERNAL_TOKEN: ${INTERNAL_TOKEN:-local-development-token-change-me}
       STORAGE_DIR: /data
-    ports:
-      - "127.0.0.1:8081:8081"
     volumes:
       - node1-data:/data
     healthcheck:
@@ -45,20 +43,18 @@ services:
       dockerfile: deployments/docker/Dockerfile
     command: ["/app/storage-node"]
     environment:
-      LISTEN_ADDR: ":8082"
-      NODE_ID: "20000000-0000-4000-8000-000000000002"
+      LISTEN_ADDR: ":8081"
+      NODE_ID: "00000002-0000-4000-8000-000000000002"
       NODE_NAME: node2
-      NODE_ADDR: http://node2:8082
+      NODE_ADDR: http://node2:8081
       NODE_CAPACITY_BYTES: "10737418240"
       COORDINATOR_URL: http://coordinator:8080
       INTERNAL_TOKEN: ${INTERNAL_TOKEN:-local-development-token-change-me}
       STORAGE_DIR: /data
-    ports:
-      - "127.0.0.1:8082:8082"
     volumes:
       - node2-data:/data
     healthcheck:
-      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8082/internal/v1/health"]
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8081/internal/v1/health"]
       interval: 5s
       timeout: 3s
       retries: 20
@@ -69,20 +65,172 @@ services:
       dockerfile: deployments/docker/Dockerfile
     command: ["/app/storage-node"]
     environment:
-      LISTEN_ADDR: ":8083"
-      NODE_ID: "30000000-0000-4000-8000-000000000003"
+      LISTEN_ADDR: ":8081"
+      NODE_ID: "00000003-0000-4000-8000-000000000003"
       NODE_NAME: node3
-      NODE_ADDR: http://node3:8083
+      NODE_ADDR: http://node3:8081
       NODE_CAPACITY_BYTES: "10737418240"
       COORDINATOR_URL: http://coordinator:8080
       INTERNAL_TOKEN: ${INTERNAL_TOKEN:-local-development-token-change-me}
       STORAGE_DIR: /data
-    ports:
-      - "127.0.0.1:8083:8083"
     volumes:
       - node3-data:/data
     healthcheck:
-      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8083/internal/v1/health"]
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8081/internal/v1/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  node4:
+    build:
+      context: .
+      dockerfile: deployments/docker/Dockerfile
+    command: ["/app/storage-node"]
+    environment:
+      LISTEN_ADDR: ":8081"
+      NODE_ID: "00000004-0000-4000-8000-000000000004"
+      NODE_NAME: node4
+      NODE_ADDR: http://node4:8081
+      NODE_CAPACITY_BYTES: "10737418240"
+      COORDINATOR_URL: http://coordinator:8080
+      INTERNAL_TOKEN: ${INTERNAL_TOKEN:-local-development-token-change-me}
+      STORAGE_DIR: /data
+    volumes:
+      - node4-data:/data
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8081/internal/v1/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  node5:
+    build:
+      context: .
+      dockerfile: deployments/docker/Dockerfile
+    command: ["/app/storage-node"]
+    environment:
+      LISTEN_ADDR: ":8081"
+      NODE_ID: "00000005-0000-4000-8000-000000000005"
+      NODE_NAME: node5
+      NODE_ADDR: http://node5:8081
+      NODE_CAPACITY_BYTES: "10737418240"
+      COORDINATOR_URL: http://coordinator:8080
+      INTERNAL_TOKEN: ${INTERNAL_TOKEN:-local-development-token-change-me}
+      STORAGE_DIR: /data
+    volumes:
+      - node5-data:/data
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8081/internal/v1/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  node6:
+    build:
+      context: .
+      dockerfile: deployments/docker/Dockerfile
+    command: ["/app/storage-node"]
+    environment:
+      LISTEN_ADDR: ":8081"
+      NODE_ID: "00000006-0000-4000-8000-000000000006"
+      NODE_NAME: node6
+      NODE_ADDR: http://node6:8081
+      NODE_CAPACITY_BYTES: "10737418240"
+      COORDINATOR_URL: http://coordinator:8080
+      INTERNAL_TOKEN: ${INTERNAL_TOKEN:-local-development-token-change-me}
+      STORAGE_DIR: /data
+    volumes:
+      - node6-data:/data
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8081/internal/v1/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  node7:
+    build:
+      context: .
+      dockerfile: deployments/docker/Dockerfile
+    command: ["/app/storage-node"]
+    environment:
+      LISTEN_ADDR: ":8081"
+      NODE_ID: "00000007-0000-4000-8000-000000000007"
+      NODE_NAME: node7
+      NODE_ADDR: http://node7:8081
+      NODE_CAPACITY_BYTES: "10737418240"
+      COORDINATOR_URL: http://coordinator:8080
+      INTERNAL_TOKEN: ${INTERNAL_TOKEN:-local-development-token-change-me}
+      STORAGE_DIR: /data
+    volumes:
+      - node7-data:/data
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8081/internal/v1/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  node8:
+    build:
+      context: .
+      dockerfile: deployments/docker/Dockerfile
+    command: ["/app/storage-node"]
+    environment:
+      LISTEN_ADDR: ":8081"
+      NODE_ID: "00000008-0000-4000-8000-000000000008"
+      NODE_NAME: node8
+      NODE_ADDR: http://node8:8081
+      NODE_CAPACITY_BYTES: "10737418240"
+      COORDINATOR_URL: http://coordinator:8080
+      INTERNAL_TOKEN: ${INTERNAL_TOKEN:-local-development-token-change-me}
+      STORAGE_DIR: /data
+    volumes:
+      - node8-data:/data
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8081/internal/v1/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  node9:
+    build:
+      context: .
+      dockerfile: deployments/docker/Dockerfile
+    command: ["/app/storage-node"]
+    environment:
+      LISTEN_ADDR: ":8081"
+      NODE_ID: "00000009-0000-4000-8000-000000000009"
+      NODE_NAME: node9
+      NODE_ADDR: http://node9:8081
+      NODE_CAPACITY_BYTES: "10737418240"
+      COORDINATOR_URL: http://coordinator:8080
+      INTERNAL_TOKEN: ${INTERNAL_TOKEN:-local-development-token-change-me}
+      STORAGE_DIR: /data
+    volumes:
+      - node9-data:/data
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8081/internal/v1/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  node10:
+    build:
+      context: .
+      dockerfile: deployments/docker/Dockerfile
+    command: ["/app/storage-node"]
+    environment:
+      LISTEN_ADDR: ":8081"
+      NODE_ID: "00000010-0000-4000-8000-000000000010"
+      NODE_NAME: node10
+      NODE_ADDR: http://node10:8081
+      NODE_CAPACITY_BYTES: "10737418240"
+      COORDINATOR_URL: http://coordinator:8080
+      INTERNAL_TOKEN: ${INTERNAL_TOKEN:-local-development-token-change-me}
+      STORAGE_DIR: /data
+    volumes:
+      - node10-data:/data
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8081/internal/v1/health"]
       interval: 5s
       timeout: 3s
       retries: 20
@@ -108,6 +256,7 @@ services:
       DATABASE_URL: postgres://gostorage:gostorage@postgres:5432/gostorage_db?sslmode=disable
       LISTEN_ADDR: ":8080"
       INTERNAL_TOKEN: ${INTERNAL_TOKEN:-local-development-token-change-me}
+      ENCRYPTION_MASTER_KEY: ${ENCRYPTION_MASTER_KEY:-MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=}
       MAX_FILE_BYTES: ${MAX_FILE_BYTES:-104857600}
       MAX_NODES: ${MAX_NODES:-32}
       MAX_CONCURRENT_UPLOADS: ${MAX_CONCURRENT_UPLOADS:-4}
@@ -124,9 +273,30 @@ services:
         condition: service_healthy
       node3:
         condition: service_healthy
+      node4:
+        condition: service_healthy
+      node5:
+        condition: service_healthy
+      node6:
+        condition: service_healthy
+      node7:
+        condition: service_healthy
+      node8:
+        condition: service_healthy
+      node9:
+        condition: service_healthy
+      node10:
+        condition: service_healthy
 
 volumes:
   postgres-data:
   node1-data:
   node2-data:
   node3-data:
+  node4-data:
+  node5-data:
+  node6-data:
+  node7-data:
+  node8-data:
+  node9-data:
+  node10-data:

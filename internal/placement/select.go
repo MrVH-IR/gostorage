@@ -12,7 +12,7 @@ var ErrInsufficientNodes = errors.New("insufficient healthy nodes or capacity")
 
 func Select(nodes []domain.StorageNode, fileSize int64, maxNodes int, now time.Time, ttl time.Duration) ([]domain.StorageNode, []chunk.Plan, error) {
 	if maxNodes < 2 {
-		maxNodes = 2
+		return nil, nil, ErrInsufficientNodes
 	}
 	eligible := make([]domain.StorageNode, 0, len(nodes))
 	seen := make(map[string]struct{}, len(nodes))

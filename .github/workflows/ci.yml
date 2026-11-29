@@ -1,0 +1,49 @@
+name: Go CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_DB: gostorage_db
+          POSTGRES_USER: gostorage
+          POSTGRES_PASSWORD: gostorage
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U gostorage -d gostorage_db"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 20
+    env:
+      DATABASE_URL: postgres://gostorage:gostorage@localhost:5432/gostorage_db?sslmode=disable
+      TEST_DATABASE_URL: postgres://gostorage:gostorage@localhost:5432/gostorage_db?sslmode=disable
+      INTERNAL_TOKEN: github-actions-integration-token
+      ENCRYPTION_MASTER_KEY: 0123456789abcdef0123456789abcdef
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Check formatting
+        run: test -z "$(gofmt -l $(find . -name '*.go' -not -path './vendor/*'))"
+      - name: Apply database migrations
+        run: go run ./cmd/migrate up
+      - name: Test
+        run: go test ./...
+      - name: Race tests
+        run: go test -race ./...
+      - name: Vet
+        run: go vet ./...
+      - name: Build
+        run: go build -buildvcs=false ./cmd/coordinator ./cmd/storage-node ./cmd/migrate

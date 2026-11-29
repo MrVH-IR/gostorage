@@ -1,6 +1,7 @@
 package config
 
 import (
+	"encoding/base64"
 	"fmt"
 	"net"
 	"net/url"
@@ -14,6 +15,7 @@ var uuidPattern = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-
 
 type Config struct {
 	DatabaseURL, ListenAddr, NodeID, NodeName, NodeAddr, StorageDir, InternalToken, CoordinatorURL string
+	EncryptionMasterKey                                                                            string
 	MaxFileBytes                                                                                   int64
 	MaxNodes                                                                                       int
 	MaxConcurrentUploads                                                                           int
@@ -22,7 +24,7 @@ type Config struct {
 }
 
 func Load(role string) (Config, error) {
-	c := Config{DatabaseURL: os.Getenv("DATABASE_URL"), ListenAddr: env("LISTEN_ADDR", ":8080"), NodeID: os.Getenv("NODE_ID"), NodeName: os.Getenv("NODE_NAME"), NodeAddr: os.Getenv("NODE_ADDR"), StorageDir: env("STORAGE_DIR", "./data"), InternalToken: os.Getenv("INTERNAL_TOKEN"), CoordinatorURL: os.Getenv("COORDINATOR_URL"), MaxFileBytes: 100 << 20, MaxNodes: 32, MaxConcurrentUploads: 4, NodeCapacityBytes: 1 << 30, HeartbeatTTL: 30 * time.Second, RequestTimeout: 2 * time.Minute}
+	c := Config{DatabaseURL: os.Getenv("DATABASE_URL"), ListenAddr: env("LISTEN_ADDR", ":8080"), NodeID: os.Getenv("NODE_ID"), NodeName: os.Getenv("NODE_NAME"), NodeAddr: os.Getenv("NODE_ADDR"), StorageDir: env("STORAGE_DIR", "./data"), InternalToken: os.Getenv("INTERNAL_TOKEN"), CoordinatorURL: os.Getenv("COORDINATOR_URL"), EncryptionMasterKey: os.Getenv("ENCRYPTION_MASTER_KEY"), MaxFileBytes: 100 << 20, MaxNodes: 32, MaxConcurrentUploads: 4, NodeCapacityBytes: 1 << 30, HeartbeatTTL: 30 * time.Second, RequestTimeout: 2 * time.Minute}
 	if c.DatabaseURL == "" {
 		c.DatabaseURL = "postgres://gostorage:gostorage@localhost:5432/gostorage_db?sslmode=disable"
 	}
@@ -94,6 +96,13 @@ func Load(role string) (Config, error) {
 	}
 	if role == "coordinator" && c.InternalToken == "" {
 		return c, fmt.Errorf("INTERNAL_TOKEN is required")
+	}
+	if role == "coordinator" && c.EncryptionMasterKey != "" {
+		if decoded, err := base64.StdEncoding.DecodeString(c.EncryptionMasterKey); err == nil && len(decoded) == 32 {
+			c.EncryptionMasterKey = string(decoded)
+		} else if len(c.EncryptionMasterKey) != 32 {
+			return c, fmt.Errorf("ENCRYPTION_MASTER_KEY must be 32 raw bytes or Base64 encoding of 32 bytes")
+		}
 	}
 	if (role == "storage" || role == "coordinator") && len(c.InternalToken) < 16 {
 		return c, fmt.Errorf("INTERNAL_TOKEN must contain at least 16 characters")

@@ -1,6 +1,4 @@
--- PostgreSQL schema for v1.0.
--- UUID generation is performed by the application; no extension is required.
-
+-- Development baseline: clean Version 2 schema.
 CREATE TABLE users (
     id UUID PRIMARY KEY,
     email VARCHAR(320) NOT NULL UNIQUE,
@@ -14,6 +12,7 @@ CREATE TABLE files (
     content_type VARCHAR(255) NOT NULL,
     size_bytes BIGINT NOT NULL CHECK (size_bytes > 0),
     sha256 CHAR(64) NOT NULL,
+    encryption_key TEXT NOT NULL,
     status VARCHAR(20) NOT NULL CHECK (status IN ('active', 'deleting', 'deleted', 'unavailable')),
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     deleted_at TIMESTAMPTZ
@@ -64,14 +63,7 @@ CREATE TABLE chunks (
     UNIQUE (upload_id, chunk_index)
 );
 
-CREATE INDEX idx_uploads_status_expires
-    ON uploads (status, expires_at);
-
-CREATE INDEX idx_nodes_status_heartbeat
-    ON storage_nodes (status, last_heartbeat_at);
-
-CREATE INDEX idx_chunks_upload_order
-    ON chunks (upload_id, chunk_index);
-
-CREATE INDEX idx_chunks_node_status
-    ON chunks (storage_node_id, status);
+CREATE INDEX idx_uploads_status_expires ON uploads (status, expires_at);
+CREATE INDEX idx_nodes_status_heartbeat ON storage_nodes (status, last_heartbeat_at);
+CREATE INDEX idx_chunks_upload_order ON chunks (upload_id, chunk_index);
+CREATE INDEX idx_chunks_node_status ON chunks (storage_node_id, status);

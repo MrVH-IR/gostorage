@@ -27,6 +27,7 @@ import (
 	"gostorage/internal/config"
 	"gostorage/internal/coordinator/repository"
 	"gostorage/internal/coordinator/service"
+	"gostorage/internal/cryptofile"
 	"gostorage/internal/domain"
 	"gostorage/internal/placement"
 )
@@ -129,7 +130,27 @@ func (s *Server) files(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "content type is too long", 400)
 		return
 	}
-	s.upload(w, r, reader, h, h.Size, contentType)
+	requestedNodes := 2
+	maxRequestedNodes := s.Config.MaxNodes
+	if maxRequestedNodes < 2 {
+		maxRequestedNodes = 32
+	}
+	if raw := r.FormValue("nodes"); raw != "" {
+		requestedNodes, e = strconv.Atoi(raw)
+		if e != nil || requestedNodes < 2 || requestedNodes > maxRequestedNodes {
+			http.Error(w, "nodes must be between 2 and the configured maximum", 400)
+			return
+		}
+	}
+	if requestedNodes > maxRequestedNodes {
+		http.Error(w, "nodes exceeds the configured maximum", http.StatusBadRequest)
+		return
+	}
+	if s.Config.EncryptionMasterKey == "" {
+		http.Error(w, "encryption is not configured", 503)
+		return
+	}
+	s.upload(w, r, reader, h, h.Size, contentType, requestedNodes)
 }
 
 func (s *Server) listFiles(w http.ResponseWriter, r *http.Request) {
@@ -173,11 +194,21 @@ func (s *Server) listFiles(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"files": files, "count": len(files)})
 }
-func (s *Server) upload(w http.ResponseWriter, r *http.Request, source io.ReaderAt, h *multipart.FileHeader, size int64, contentType string) {
+func (s *Server) upload(w http.ResponseWriter, r *http.Request, source io.ReaderAt, h *multipart.FileHeader, size int64, contentType string, requestedNodes int) {
 	ctx := r.Context()
-	nodes, e := s.eligibleNodes(ctx, size)
+	nodes, e := s.eligibleNodes(ctx, size, requestedNodes)
 	if e != nil {
 		http.Error(w, "insufficient healthy storage nodes", 503)
+		return
+	}
+	dataKey, e := cryptofile.GenerateKey()
+	wrappedKey := ""
+	if e == nil {
+		wrappedKey, e = cryptofile.WrapKey([]byte(s.Config.EncryptionMasterKey), dataKey)
+		wrappedKey = "master:" + wrappedKey
+	}
+	if e != nil {
+		http.Error(w, "encryption key setup failed", 500)
 		return
 	}
 	plans, e := chunk.PlanFile(size, len(nodes))
@@ -211,7 +242,7 @@ func (s *Server) upload(w http.ResponseWriter, r *http.Request, source io.Reader
 	}
 	defer tx.Rollback()
 	if _, e = tx.ExecContext(ctx, `INSERT INTO users(id,email) VALUES($1,$2) ON CONFLICT(id) DO NOTHING`, internalOwnerID, "internal@gostorage.local"); e == nil {
-		_, e = tx.ExecContext(ctx, `INSERT INTO files(id,owner_id,original_name,content_type,size_bytes,sha256,status) VALUES($1,$2,$3,$4,$5,$6,'unavailable')`, fileID, internalOwnerID, safeName(h.Filename), contentType, size, strings.Repeat("0", 64))
+		_, e = tx.ExecContext(ctx, `INSERT INTO files(id,owner_id,original_name,content_type,size_bytes,sha256,status,encryption_key) VALUES($1,$2,$3,$4,$5,$6,'unavailable',$7)`, fileID, internalOwnerID, safeName(h.Filename), contentType, size, strings.Repeat("0", 64), wrappedKey)
 	}
 	if e == nil {
 		_, e = tx.ExecContext(ctx, `INSERT INTO uploads(id,file_id,status,expected_size,expected_chunks,expires_at,started_at) VALUES($1,$2,'uploading',$3,$4,NOW()+INTERVAL '1 hour',NOW())`, uploadID, fileID, size, len(chunks))
@@ -252,33 +283,75 @@ func (s *Server) upload(w http.ResponseWriter, r *http.Request, source io.Reader
 	var wholeOffset int64
 	for i := range chunks {
 		c := &chunks[i]
-		section := io.NewSectionReader(source, c.Offset, c.Size)
-		chunkHash := sha256.New()
-		n, x := io.CopyBuffer(chunkHash, section, buffer)
+		n, x := io.CopyBuffer(io.Discard, io.NewSectionReader(source, c.Offset, c.Size), buffer)
 		if x != nil || n != c.Size {
 			s.failUpload(ctx, uploadID, fileID, c.ID, "source read failed")
 			http.Error(w, "upload read failed", 500)
 			return
 		}
-		c.SHA256 = hex.EncodeToString(chunkHash.Sum(nil))
-		section = io.NewSectionReader(source, c.Offset, c.Size)
-		req, x := http.NewRequestWithContext(ctx, http.MethodPut, strings.TrimRight(nodes[i].BaseURL, "/")+"/internal/v1/chunks/"+c.ID, section)
+		encryptedFile, x := os.CreateTemp("", "gostorage-encrypted-*.tmp")
+		if x != nil {
+			s.failUpload(ctx, uploadID, fileID, c.ID, "temporary encryption storage failed")
+			http.Error(w, "temporary storage unavailable", 500)
+			return
+		}
+		limited := io.LimitReader(io.NewSectionReader(source, c.Offset, c.Size), c.Size)
+		if x = cryptofile.EncryptReaderTo(encryptedFile, limited, dataKey, 64*1024); x != nil {
+			encryptedFile.Close()
+			os.Remove(encryptedFile.Name())
+			s.failUpload(ctx, uploadID, fileID, c.ID, "chunk encryption failed")
+			http.Error(w, "chunk encryption failed", 500)
+			return
+		}
+		if _, x = encryptedFile.Seek(0, io.SeekStart); x != nil {
+			encryptedFile.Close()
+			os.Remove(encryptedFile.Name())
+			http.Error(w, "temporary storage failed", 500)
+			return
+		}
+		encInfo, x := encryptedFile.Stat()
+		if x != nil {
+			encryptedFile.Close()
+			os.Remove(encryptedFile.Name())
+			http.Error(w, "temporary storage failed", 500)
+			return
+		}
+		cipherHash := sha256.New()
+		if _, x = io.Copy(cipherHash, encryptedFile); x != nil {
+			encryptedFile.Close()
+			os.Remove(encryptedFile.Name())
+			s.failUpload(ctx, uploadID, fileID, c.ID, "ciphertext checksum failed")
+			http.Error(w, "upload failed", 500)
+			return
+		}
+		c.SHA256 = hex.EncodeToString(cipherHash.Sum(nil))
+		if _, x = encryptedFile.Seek(0, io.SeekStart); x != nil {
+			encryptedFile.Close()
+			os.Remove(encryptedFile.Name())
+			http.Error(w, "temporary storage failed", 500)
+			return
+		}
+		req, x := http.NewRequestWithContext(ctx, http.MethodPut, strings.TrimRight(nodes[i].BaseURL, "/")+"/internal/v1/chunks/"+c.ID, encryptedFile)
 		if x == nil {
+			req.ContentLength = encInfo.Size()
 			req.Header.Set("X-Internal-Token", s.Config.InternalToken)
 			req.Header.Set("X-Storage-Key", c.StorageKey)
 			req.Header.Set("X-Chunk-SHA256", c.SHA256)
-			req.Header.Set("X-Chunk-Size", fmt.Sprint(c.Size))
+			req.Header.Set("X-Chunk-Size", fmt.Sprint(encInfo.Size()))
 			var resp *http.Response
 			resp, x = s.HTTP.Do(req)
 			if x == nil {
-				io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+				responseBody, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
 				resp.Body.Close()
 				if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-					x = fmt.Errorf("storage node returned %d", resp.StatusCode)
+					x = fmt.Errorf("storage node returned %d: %s", resp.StatusCode, strings.TrimSpace(string(responseBody)))
 				}
 			}
 		}
+		encryptedFile.Close()
+		os.Remove(encryptedFile.Name())
 		if x != nil {
+			slog.Error("chunk upload failed", "error", x)
 			s.failUpload(ctx, uploadID, fileID, c.ID, "chunk storage failed")
 			http.Error(w, "storage node failed", 502)
 			return
@@ -333,16 +406,19 @@ func (s *Server) failUpload(ctx context.Context, uploadID, fileID, chunkID, msg 
 	}
 }
 
-func (s *Server) eligibleNodes(ctx context.Context, size int64) ([]domain.StorageNode, error) {
+func (s *Server) eligibleNodes(ctx context.Context, size int64, requestedNodes int) ([]domain.StorageNode, error) {
 	maxNodes := s.Config.MaxNodes
 	if maxNodes < 2 {
 		maxNodes = 32
+	}
+	if requestedNodes > maxNodes {
+		return nil, placement.ErrInsufficientNodes
 	}
 	nodes, e := s.Repo.ListHealthyNodes(ctx, s.Config.HeartbeatTTL, maxNodes)
 	if e != nil {
 		return nil, e
 	}
-	chosen, _, e := placement.Select(nodes, size, maxNodes, time.Now(), s.Config.HeartbeatTTL)
+	chosen, _, e := placement.Select(nodes, size, requestedNodes, time.Now(), s.Config.HeartbeatTTL)
 	return chosen, e
 }
 
@@ -384,7 +460,8 @@ func (s *Server) getMetadata(w http.ResponseWriter, r *http.Request, id string) 
 func (s *Server) download(w http.ResponseWriter, r *http.Request, fileID string) {
 	var status, contentType, name, expected string
 	var size int64
-	e := s.DB.QueryRowContext(r.Context(), `SELECT status,content_type,original_name,size_bytes,sha256 FROM files WHERE id=$1`, fileID).Scan(&status, &contentType, &name, &size, &expected)
+	var wrappedKey string
+	e := s.DB.QueryRowContext(r.Context(), `SELECT status,content_type,original_name,size_bytes,sha256,encryption_key FROM files WHERE id=$1`, fileID).Scan(&status, &contentType, &name, &size, &expected, &wrappedKey)
 	if errors.Is(e, sql.ErrNoRows) {
 		http.NotFound(w, r)
 		return
@@ -395,6 +472,12 @@ func (s *Server) download(w http.ResponseWriter, r *http.Request, fileID string)
 	}
 	if status != "active" {
 		http.Error(w, "file unavailable", 409)
+		return
+	}
+	dataKey := []byte(nil)
+	dataKey, e = cryptofile.UnwrapKey([]byte(s.Config.EncryptionMasterKey), strings.TrimPrefix(wrappedKey, "master:"))
+	if e != nil {
+		http.Error(w, "file encryption key unavailable", 400)
 		return
 	}
 	rows, e := s.DB.QueryContext(r.Context(), `SELECT c.id,c.storage_key,c.sha256,c.offset_bytes,c.size_bytes,n.base_url FROM chunks c JOIN uploads u ON u.id=c.upload_id JOIN storage_nodes n ON n.id=c.storage_node_id WHERE u.file_id=$1 AND u.status='completed' AND c.status='stored' ORDER BY c.chunk_index`, fileID)
@@ -436,14 +519,62 @@ func (s *Server) download(w http.ResponseWriter, r *http.Request, fileID string)
 			return
 		}
 		chunkHash := sha256.New()
-		n, x := io.CopyBuffer(io.MultiWriter(tmp, fileHash, chunkHash), io.LimitReader(resp.Body, chunkSize+1), buf)
+		cipherTmp, x := os.CreateTemp("", "gostorage-cipher-*.tmp")
+		if x != nil {
+			resp.Body.Close()
+			http.Error(w, "temporary storage unavailable", 500)
+			return
+		}
+		defer cipherTmp.Close()
+		n, x := io.CopyBuffer(io.MultiWriter(cipherTmp, chunkHash), io.LimitReader(resp.Body, chunkSize+chunkSize/32+4096), buf)
 		resp.Body.Close()
-		if x != nil || resp.StatusCode != http.StatusOK || n != chunkSize || hex.EncodeToString(chunkHash.Sum(nil)) != strings.TrimSpace(hash) {
+		defer os.Remove(cipherTmp.Name())
+		if x != nil || resp.StatusCode != http.StatusOK || n <= 0 || hex.EncodeToString(chunkHash.Sum(nil)) != strings.TrimSpace(hash) {
 			http.Error(w, "stored chunk failed integrity check", 502)
 			return
 		}
-		total += n
-		expectedOffset += n
+		if n > chunkSize+chunkSize/32+4096 {
+			http.Error(w, "stored chunk exceeds expected size", 502)
+			return
+		}
+		if _, x = cipherTmp.Seek(0, io.SeekStart); x != nil {
+			http.Error(w, "temporary storage failed", 500)
+			return
+		}
+		plainTmp, x := os.CreateTemp("", "gostorage-plain-*.tmp")
+		if x != nil {
+			http.Error(w, "temporary storage unavailable", 500)
+			return
+		}
+		if x = cryptofile.DecryptReaderTo(plainTmp, cipherTmp, dataKey, 64*1024); x != nil {
+			plainTmp.Close()
+			os.Remove(plainTmp.Name())
+			http.Error(w, "stored chunk failed decryption", 502)
+			return
+		}
+		cipherTmp.Close()
+		plainInfo, x := plainTmp.Stat()
+		if x != nil || plainInfo.Size() != chunkSize {
+			plainTmp.Close()
+			os.Remove(plainTmp.Name())
+			http.Error(w, "stored chunk size mismatch", 502)
+			return
+		}
+		if _, x = plainTmp.Seek(0, io.SeekStart); x != nil {
+			plainTmp.Close()
+			os.Remove(plainTmp.Name())
+			http.Error(w, "temporary storage failed", 500)
+			return
+		}
+		written, x := io.CopyBuffer(io.MultiWriter(tmp, fileHash), plainTmp, buf)
+		plainTmp.Close()
+		os.Remove(plainTmp.Name())
+		if x != nil || written != chunkSize {
+			http.Error(w, "stored chunk failed integrity check", 502)
+			return
+		}
+		total += written
+		expectedOffset += written
 	}
 	if rows.Err() != nil {
 		http.Error(w, "database error", 500)
@@ -611,6 +742,7 @@ func newUUID() (string, error) {
 	b[8] = (b[8] & 0x3f) | 0x80
 	return fmt.Sprintf("%08x-%04x-%04x-%04x-%012x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16]), nil
 }
+
 func safeName(s string) string {
 	n := strings.ToValidUTF8(filepath.Base(strings.ReplaceAll(s, "\\", "/")), "�")
 	n = strings.TrimSpace(n)
